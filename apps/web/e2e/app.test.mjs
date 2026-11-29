@@ -139,40 +139,43 @@ test('switching channels while playing keeps playing', async () => {
 
 // ───────────────────────────────── player gestures ─────────────────────────────────
 
-test('pinch-to-zoom: zoom, pan clamp, double-tap, reset, pinch-to-close', async () => {
+test('pinch stretches the picture to every edge (no zoom, no label); pinch in restores; pinch in again closes', async () => {
   const ctx = await newContext();
   const { page } = await open(ctx, '/tv/live?ch=2', { settle: 300 });
   assert.ok(await waitPlaying(page) >= 0);
   const t = await touchDriver(ctx, page);
   const { width: W, height: H } = page.viewportSize();
   const cx = W / 2, cy = H / 2;
+  const fit = () => page.evaluate(() => {
+    const v = document.querySelector('.live-player-overlay .player-surface video');
+    if (!v) return { watching: !!document.querySelector('.live-player-overlay') };
+    return { fit: getComputedStyle(v).objectFit, transform: v.style.transform, pageScale: window.visualViewport?.scale ?? 1,
+      label: !!document.querySelector('.live-zoom-badge'), watching: !!document.querySelector('.live-player-overlay'), playing: !v.paused,
+      cover: (() => { const r = v.getBoundingClientRect(); return r.left <= 0.5 && r.top <= 0.5 && r.right >= innerWidth - 0.5 && r.bottom >= innerHeight - 0.5; })() };
+  });
 
-  assert.equal((await zoomState(page)).scale, 1);
-
+  assert.equal((await fit()).fit, 'contain');
   await t.pinch(cx, cy, 40, 120);
-  let s = await zoomState(page);
-  assert.ok(s.scale > 2.5, `pinch-out should zoom in, got ${s.scale}`);
-  assert.equal(s.badge, true, 'reset pill should show while zoomed');
-  assert.equal(s.pageScale, 1, 'the PAGE must not zoom, only the picture');
-
-  await t.drag(cx + 80, cy, cx - 900);
-  s = await zoomState(page);
-  assert.ok(Math.abs(s.x) <= (s.scale - 1) * W / 2 + 1, `pan must stop at the picture edge (x=${s.x})`);
+  let s = await fit();
+  assert.equal(s.fit, 'fill', 'pinch-out stretches');
+  assert.equal(s.transform, '', 'no zoom transform');
+  assert.equal(s.cover, true, 'video box covers every edge');
+  assert.equal(s.label, false, 'no zoom label');
+  assert.equal(s.pageScale, 1, 'the PAGE must not zoom');
 
   await t.doubleTap(cx, cy + 40);
-  s = await zoomState(page);
-  assert.equal(s.scale, 1, 'double-tap while zoomed resets');
+  s = await fit();
+  assert.equal(s.fit, 'contain', 'double-tap toggles back');
   assert.equal(s.playing, true, 'double-tap must not leave playback paused');
-
   await t.doubleTap(cx, cy + 40);
-  assert.equal((await zoomState(page)).scale, 2.5, 'double-tap at 1x zooms to 2.5x');
+  assert.equal((await fit()).fit, 'fill');
 
-  await page.tap('.live-zoom-badge');
-  await page.waitForTimeout(400);
-  assert.equal((await zoomState(page)).scale, 1, 'reset pill resets');
-
+  await t.pinch(cx, cy, 120, 60);
+  s = await fit();
+  assert.equal(s.fit, 'contain', 'pinch-in restores the whole picture');
+  assert.equal(s.watching, true, '…without closing');
   await t.pinch(cx, cy, 150, 40);
-  assert.equal((await zoomState(page)).watching, false, 'pinch-in at 1x leaves fullscreen');
+  assert.equal((await fit()).watching, false, 'pinch-in on the whole picture leaves fullscreen');
   await ctx.close();
 });
 

@@ -1022,17 +1022,6 @@ export default function LivePage() {
                 <span className="live-level-pct">{Math.round(level.value * 100)}</span>
               </div>
             )}
-            {zoom.scale > 1 && (
-              <button
-                className="live-zoom-badge"
-                onClick={(e) => { e.stopPropagation(); zoom.reset(); }}
-                title={t('live.zoomReset')}
-                aria-label={t('live.zoomReset')}
-              >
-                <span className="live-zoom-badge-x">{zoom.filled ? t('live.zoomFill') : `${zoom.scale.toFixed(1)}×`}</span>
-                <span>{t('live.zoomReset')}</span>
-              </button>
-            )}
             <button
               className="live-close"
               onClick={() => setWatching(false)}
