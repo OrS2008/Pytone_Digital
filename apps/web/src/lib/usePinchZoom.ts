@@ -17,6 +17,8 @@ import type { RefObject } from 'react';
  *   - one-finger drag    pan while zoomed (never past the picture edge)
  *   - double-tap         toggle fit <-> fill (or DOUBLE_TAP_SCALE when
  *                        the picture already matches the screen)
+ *   - vertical swipe     (picture at fit or fill) left half = brightness,
+ *                        right half = volume — reported via onLevel
  *   - ctrl + wheel       trackpad pinch on laptops
  *   - pinch-in at 1x     onPinchClose() — the caller leaves fullscreen
  *
@@ -58,7 +60,19 @@ interface Options {
   onPinchClose?: () => void;
   /** Changing this value (e.g. the channel id) resets the zoom. */
   resetKey?: unknown;
+  /**
+   * Vertical one-finger swipe while the picture is not free-zoomed.
+   * `delta` is the change since the swipe began, as a fraction of the
+   * screen height (up = positive).
+   */
+  onLevel?: (e: { side: 'left' | 'right'; phase: 'start' | 'move' | 'end'; delta: number }) => void;
 }
+
+export interface LevelEvent { side: 'left' | 'right'; phase: 'start' | 'move' | 'end'; delta: number }
+/** Swipe distance (fraction of the screen height) for a 0 → 100 % change. */
+const LEVEL_SPAN = 0.7;
+/** Swipes that start this close to the top / bottom belong to the system (notification shade, home bar). */
+const EDGE_GUARD = 0.07;
 
 interface View { s: number; x: number; y: number }
 
@@ -71,7 +85,7 @@ function onControl(target: EventTarget | null): boolean {
 
 export function usePinchZoom(
   containerRef: RefObject<HTMLElement | null>,
-  { enabled, getTarget, onPinchClose, resetKey }: Options,
+  { enabled, getTarget, onPinchClose, resetKey, onLevel }: Options,
 ): { scale: number; filled: boolean; reset: () => void } {
   const view = useRef<View>({ s: 1, x: 0, y: 0 });
   const [scale, setScale] = useState(1);
@@ -81,8 +95,10 @@ export function usePinchZoom(
   useEffect(() => { fillMode.current = readFillPref(); }, []);
   const getTargetRef = useRef(getTarget);
   const closeRef = useRef(onPinchClose);
+  const levelRef = useRef(onLevel);
   getTargetRef.current = getTarget;
   closeRef.current = onPinchClose;
+  levelRef.current = onLevel;
 
   // Size of the visible picture at 1x (the <video> letterboxes with
   // object-fit: contain) and the scale at which it covers the screen.
@@ -160,6 +176,7 @@ export function usePinchZoom(
     type Gesture =
       | { kind: 'pinch'; dist: number; cx: number; cy: number; from: View; ratio: number }
       | { kind: 'pan'; x: number; y: number; from: View; moved: boolean }
+      | { kind: 'level'; side: 'left' | 'right'; y: number; h: number }
       | null;
     let g: Gesture = null;
     let lastTap = { t: 0, x: 0, y: 0 };
@@ -182,6 +199,7 @@ export function usePinchZoom(
     };
 
     const onStart = (e: TouchEvent) => {
+      if (g?.kind === 'level') levelRef.current?.({ side: g.side, phase: 'end', delta: 0 });
       if (e.touches.length === 2) {
         const p = pair(e);
         g = { kind: 'pinch', ...p, from: { ...view.current }, ratio: 1 };
@@ -212,10 +230,29 @@ export function usePinchZoom(
           x: fx - (fx - g.from.x) * k + (p.cx - g.cx),
           y: fy - (fy - g.from.y) * k + (p.cy - g.cy),
         });
+      } else if (g.kind === 'level' && e.touches.length === 1) {
+        e.preventDefault();
+        levelRef.current?.({ side: g.side, phase: 'move', delta: (g.y - e.touches[0].clientY) / (g.h * LEVEL_SPAN) });
       } else if (g.kind === 'pan' && e.touches.length === 1) {
         const t = e.touches[0];
         const dx = t.clientX - g.x, dy = t.clientY - g.y;
-        if (!g.moved && Math.hypot(dx, dy) > TAP_SLOP_PX) g.moved = true;
+        if (!g.moved && Math.hypot(dx, dy) > TAP_SLOP_PX) {
+          g.moved = true;
+          // A mostly vertical swipe on an un-zoomed (fit or fill) picture
+          // adjusts brightness / volume instead of panning.
+          const r = box.getBoundingClientRect();
+          const fromTop = (g.y - r.top) / r.height;
+          const atRest = g.from.s === 1 || (fillTarget() > 0 && Math.abs(g.from.s - fillTarget()) < 0.02);
+          if (levelRef.current && atRest && Math.abs(dy) > Math.abs(dx) * 1.3
+              && fromTop > EDGE_GUARD && fromTop < 1 - EDGE_GUARD) {
+            const side = g.x - r.left < r.width / 2 ? 'left' : 'right';
+            g = { kind: 'level', side, y: g.y, h: r.height };
+            e.preventDefault();
+            levelRef.current({ side, phase: 'start', delta: 0 });
+            levelRef.current({ side, phase: 'move', delta: (g.y - t.clientY) / (g.h * LEVEL_SPAN) });
+            return;
+          }
+        }
         if (g.moved && g.from.s > 1) {
           e.preventDefault();
           apply({ s: g.from.s, x: g.from.x + dx, y: g.from.y + dy });
@@ -226,6 +263,14 @@ export function usePinchZoom(
     const onEnd = (e: TouchEvent) => {
       const done = g;
       if (!done) return;
+      if (done.kind === 'level') {
+        if (e.touches.length > 0) return;
+        g = null;
+        e.preventDefault();                       // a swipe is not a tap
+        lastTap = { t: 0, x: 0, y: 0 };
+        levelRef.current?.({ side: done.side, phase: 'end', delta: 0 });
+        return;
+      }
       if (done.kind === 'pinch') {
         // Still one finger down → carry on as a pan from here.
         if (e.touches.length === 1) {
@@ -275,7 +320,10 @@ export function usePinchZoom(
       }
     };
 
-    const onCancel = () => { g = null; };
+    const onCancel = () => {
+      if (g?.kind === 'level') levelRef.current?.({ side: g.side, phase: 'end', delta: 0 });
+      g = null;
+    };
 
     // Trackpad pinch arrives as ctrl+wheel; also swallows the browser's
     // own page zoom while the pointer is over the player.

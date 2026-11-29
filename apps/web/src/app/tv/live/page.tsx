@@ -33,7 +33,8 @@ import { buildCatchupUrl } from '@/lib/catchup';
 import { maskSourceUrl } from '@/lib/maskUrl';
 import { hiddenIds, onHealthChange, probeHidden, restoreAll, sweepNextBatch, scannedCount, MAX_HIDDEN_FRACTION, hideAnywayEnabled, setHideAnyway } from '@/lib/channelHealth';
 import { useT } from '@/lib/i18n';
-import { usePinchZoom } from '@/lib/usePinchZoom';
+import { usePinchZoom, type LevelEvent } from '@/lib/usePinchZoom';
+import { readLevels, resetBrightness, setBrightness as applyBrightness, setVolume as applyVolume } from '@/lib/playerLevels';
 import './live.css';
 
 // Fullscreen API helpers. Spec-name in modern browsers, webkit-
@@ -305,11 +306,48 @@ export default function LivePage() {
   // Pinch-to-zoom on the fullscreen picture: pinch to zoom up to 5x,
   // drag to pan, double-tap to toggle, and pinch-in at 1x to leave
   // fullscreen. See lib/usePinchZoom for the gesture details.
+  // Swipe up / down: left half = brightness, right half = volume.
+  const [level, setLevel] = useState<{ kind: 'brightness' | 'volume'; value: number } | null>(null);
+  const [dim, setDim] = useState(0);              // browser fallback for brightness
+  const dimRef = useRef(0);
+  const levelBase = useRef(0);
+  const levelHide = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const playerVideo = () => overlayRef.current?.querySelector<HTMLVideoElement>('.player-surface video') ?? null;
+  const onLevel = useCallback((e: LevelEvent) => {
+    const kind = e.side === 'left' ? 'brightness' : 'volume';
+    if (e.phase === 'start') {
+      if (levelHide.current) { clearTimeout(levelHide.current); levelHide.current = null; }
+      // Synchronous best guess first; the native value refines it.
+      const v = playerVideo();
+      levelBase.current = kind === 'brightness' ? 1 - dimRef.current / 0.85 : (v ? (v.muted ? 0 : v.volume) : 1);
+      setLevel({ kind, value: levelBase.current });
+      void readLevels(v, dimRef.current / 0.85).then((l) => {
+        levelBase.current = kind === 'brightness' ? l.brightness : l.volume;
+      });
+      return;
+    }
+    if (e.phase === 'move') {
+      const value = Math.min(1, Math.max(0, levelBase.current + e.delta));
+      if (kind === 'brightness') { const d = applyBrightness(value); dimRef.current = d; setDim(d); }
+      else applyVolume(value, playerVideo());
+      setLevel({ kind, value });
+      return;
+    }
+    levelHide.current = setTimeout(() => setLevel(null), 700);
+  }, []);
+  // Leaving the player hands brightness back to the system.
+  useEffect(() => {
+    if (watching) return;
+    resetBrightness();
+    dimRef.current = 0; setDim(0); setLevel(null);
+  }, [watching]);
+
   const zoom = usePinchZoom(overlayRef, {
     enabled: watching,
     getTarget: () => overlayRef.current?.querySelector<HTMLElement>('.player-surface video') ?? null,
     onPinchClose: () => setWatching(false),
     resetKey: `${active?.id ?? ''}|${catchupMs}`,
+    onLevel,
   });
 
   // Derive the channel object the player actually plays. When we're
@@ -967,6 +1005,22 @@ export default function LivePage() {
                 active={watching}
                 infoBarVisible={infoVisible}
               />
+            )}
+            {dim > 0 && <div className="live-dim" style={{ opacity: dim }} aria-hidden="true" />}
+            {level && (
+              <div className={`live-level live-level-${level.kind}`} role="status" aria-label={`${t(level.kind === 'brightness' ? 'live.brightness' : 'live.volume')} ${Math.round(level.value * 100)}%`}>
+                <span className="live-level-icon" aria-hidden="true">
+                  {level.kind === 'brightness' ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+                  ) : level.value === 0 ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="m23 9-6 6M17 9l6 6"/></svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+                  )}
+                </span>
+                <span className="live-level-track"><span className="live-level-fill" style={{ height: `${Math.round(level.value * 100)}%` }} /></span>
+                <span className="live-level-pct">{Math.round(level.value * 100)}</span>
+              </div>
             )}
             {zoom.scale > 1 && (
               <button

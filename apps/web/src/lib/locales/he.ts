@@ -819,5 +819,9 @@ const he: Record<string, string> = {
 
   // --- Pinch to fill ---
   "live.zoomFill": "מסך מלא",
+
+  // --- Swipe levels ---
+  "live.brightness": "בהירות",
+  "live.volume": "עוצמת קול",
 };
 export default he;

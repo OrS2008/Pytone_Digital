@@ -44,6 +44,9 @@ public class MainActivity extends BridgeActivity {
         // with the right window flags.
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
 
+        // Native helpers for the web app (must be registered before super).
+        registerPlugin(NovaDevicePlugin.class);
+
         super.onCreate(savedInstanceState);
 
         Window window = getWindow();

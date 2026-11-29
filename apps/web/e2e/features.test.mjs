@@ -242,3 +242,59 @@ test('playlist sync: a new M3U link survives reloads, refused uploads and an out
   assert.ok(text.includes('Planet Doc') && !text.includes('News One'));
   await ctx.close();
 });
+
+test('swipe gestures: left half = brightness, right half = volume; zoomed picture still pans', async () => {
+  const ctx = await newContext();                          // phone, portrait
+  const { page, problems } = await open(ctx, '/tv/live?ch=2', { settle: 300 });
+  assert.ok(await waitPlaying(page) >= 0);
+  const t = await touchDriver(ctx, page);
+  const { width: W, height: H } = page.viewportSize();
+  const swipe = async (x, y0, y1, steps = 12) => {
+    await t.touch('touchStart', [[x, y0]]);
+    for (let i = 1; i <= steps; i++) { await t.touch('touchMove', [[x, y0 + (y1 - y0) * i / steps]]); await page.waitForTimeout(16); }
+    return async () => { await t.touch('touchEnd', []); await page.waitForTimeout(300); };
+  };
+  const state = () => page.evaluate(() => {
+    const v = document.querySelector('.live-player-overlay .player-surface video');
+    const d = document.querySelector('.live-dim');
+    return { volume: v.volume, muted: v.muted, paused: v.paused, dim: d ? Number(getComputedStyle(d).opacity) : 0,
+      hud: document.querySelector('.live-level')?.className || null, pct: document.querySelector('.live-level-pct')?.textContent };
+  });
+
+  // Right half, swipe down → volume down, HUD on the right while the finger is down.
+  let end = await swipe(W * 0.8, H * 0.35, H * 0.35 + H * 0.35);
+  let s = await state();
+  assert.match(s.hud || '', /live-level-volume/);
+  assert.ok(s.volume < 0.6, `volume should drop, got ${s.volume}`);
+  await end();
+  assert.equal(s.paused, false, 'a swipe must not pause playback');
+  const vol = (await state()).volume;
+  // Swipe up → volume back up.
+  end = await swipe(W * 0.8, H * 0.7, H * 0.4); await end();
+  assert.ok((await state()).volume > vol, 'swipe up raises volume');
+
+  // Left half, swipe down → darker.
+  end = await swipe(W * 0.2, H * 0.3, H * 0.6);
+  s = await state();
+  assert.match(s.hud || '', /live-level-brightness/);
+  assert.ok(s.dim > 0.2, `picture should dim, got ${s.dim}`);
+  await end();
+  await page.waitForTimeout(800);
+  assert.equal((await state()).hud, null, 'indicator hides after the swipe');
+  assert.equal((await state()).paused, false);
+
+  // Zoomed in (double-tap → 2.5x): a vertical drag pans the picture, levels untouched.
+  await t.doubleTap(W / 2, H / 2);
+  const before = await state();
+  end = await swipe(W * 0.8, H * 0.4, H * 0.6); await end();
+  const after = await state();
+  assert.equal(after.volume, before.volume, 'no volume change while zoomed');
+  assert.ok((await zoomState(page)).scale > 2, 'still zoomed');
+
+  // Leaving the player restores brightness.
+  await page.click('.live-close');
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('.live-dim').count(), 0);
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});

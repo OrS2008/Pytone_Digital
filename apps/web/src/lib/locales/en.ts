@@ -819,5 +819,9 @@ const en: Record<string, string> = {
 
   // --- Pinch to fill ---
   "live.zoomFill": "Full screen",
+
+  // --- Swipe levels ---
+  "live.brightness": "Brightness",
+  "live.volume": "Volume",
 };
 export default en;

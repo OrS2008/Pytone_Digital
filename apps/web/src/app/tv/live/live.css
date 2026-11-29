@@ -1228,3 +1228,33 @@
 @media (max-width: 819px) {
   .rail-groups { padding: 0 0 4px; }
 }
+
+/* --- Swipe brightness / volume (lib/usePinchZoom onLevel) ------------ */
+.live-dim {
+  position: absolute; inset: 0;
+  background: #000;
+  pointer-events: none;
+  z-index: 5;
+}
+.live-level {
+  position: absolute; z-index: 95;
+  top: 50%; transform: translateY(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 14px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  pointer-events: none;
+  font: 600 13px/1 Inter, system-ui, sans-serif;
+}
+.live-level-brightness { left: calc(28px + env(safe-area-inset-left, 0px)); }
+.live-level-volume { right: calc(28px + env(safe-area-inset-right, 0px)); }
+.live-level-icon svg { width: 22px; height: 22px; display: block; }
+.live-level-track {
+  position: relative; width: 6px; height: min(160px, 34vh);
+  border-radius: 3px; background: rgba(255, 255, 255, 0.25); overflow: hidden;
+}
+.live-level-fill {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  border-radius: 3px; background: #fff;
+}
+.live-level-pct { font-variant-numeric: tabular-nums; min-width: 2.5em; text-align: center; }
