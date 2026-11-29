@@ -262,3 +262,53 @@ test('swipe gestures: left half = brightness, right half = volume; zoomed pictur
   assert.deepEqual(problems, []);
   await ctx.close();
 });
+
+test('rotation: never starts a channel on its own; rotate-opened player closes on rotating back', async () => {
+  const ctx = await newContext();                                  // phone, portrait
+  const rotator = async (page) => {
+    const cdp = await ctx.newCDPSession(page);
+    return async (land) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width: land ? 915 : 412, height: land ? 412 : 915, deviceScaleFactor: 1, mobile: true,
+        screenOrientation: { type: land ? 'landscapePrimary' : 'portraitPrimary', angle: land ? 90 : 0 },
+      });
+      await page.waitForTimeout(700);
+    };
+  };
+  const watching = (page) => page.evaluate(() => !!document.querySelector('.live-player-overlay'));
+
+  // A) Channel list, nothing chosen → rotating does nothing.
+  let { page, problems } = await open(ctx, '/tv/live', { settle: 600 });
+  let rotate = await rotator(page);
+  await rotate(true);
+  assert.equal(await watching(page), false, 'rotating the channel list must not start a channel');
+  await rotate(false);
+  assert.equal(await watching(page), false);
+  await page.close();
+
+  // B) A search result opened in the preview → rotate opens it, rotate back returns to the list, and again.
+  ({ page } = await open(ctx, '/tv/live?ch=2&preview=1', { settle: 600 }));
+  rotate = await rotator(page);
+  assert.equal(await watching(page), false);
+  await rotate(true);
+  assert.equal(await watching(page), true, 'sideways opens the chosen channel');
+  await rotate(false);
+  assert.equal(await watching(page), false, 'back to portrait returns to the list');
+  await rotate(true);
+  assert.equal(await watching(page), true, 'sideways again reopens it');
+  await page.close();
+
+  // C) Opened by a tap → stays open through rotations; after × rotating does nothing.
+  ({ page } = await open(ctx, '/tv/live?ch=3', { settle: 600 }));
+  rotate = await rotator(page);
+  assert.equal(await watching(page), true, 'deep link without preview plays');
+  await rotate(true);
+  await rotate(false);
+  assert.equal(await watching(page), true, 'a tapped channel is not closed by rotating');
+  await page.click('.live-close');
+  await page.waitForTimeout(400);
+  await rotate(true);
+  assert.equal(await watching(page), false, 'after × the player does not reopen by itself');
+  assert.deepEqual(problems, []);
+  await ctx.close();
+});

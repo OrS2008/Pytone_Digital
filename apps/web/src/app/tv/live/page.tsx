@@ -548,39 +548,64 @@ export default function LivePage() {
     };
   }, [watching]);
 
-  // Auto-enter fullscreen whenever the user rotates the phone — in
-  // EITHER direction. Any orientation change while a channel is selected
-  // is treated as "I want to watch", so the player goes fullscreen on
-  // its own. We ONLY ever enter (setWatching(true)); we never auto-exit,
-  // because an "exit on portrait" rule fires the instant the user taps a
-  // channel (watching=true while still portrait) and slams the player
-  // shut again — the "I click a channel and nothing plays" bug. The user
-  // leaves the player with the × button.
-  //
-  // We attach the listener ONCE (empty deps) and read the live `watching`
-  // / `active` values through refs, so state changes never re-run this
-  // effect (which is what caused the slam-shut regression).
+  // Rotation on phones (YouTube-style):
+  //   * Turning the phone sideways opens the player ONLY for a channel the
+  //     user chose — a search result opened in the preview, or the channel
+  //     they were watching when they turned back to portrait. Rotating on
+  //     the channel list with nothing chosen does nothing (it used to start
+  //     whatever channel happened to be highlighted, usually the first).
+  //   * If the player was opened by rotating, turning back to portrait
+  //     returns to the channel list. A player opened by a tap stays open
+  //     in portrait (closing it on portrait is what made a tapped channel
+  //     slam shut); the user leaves with ×.
+  // Listeners attach once and read live values through refs.
   const watchingRef = useRef(watching);
   const hasChannelRef = useRef(!!active);
-  useEffect(() => { watchingRef.current = watching; }, [watching]);
+  const chosenRef = useRef(false);          // may rotation open the player?
+  const byRotationRef = useRef(false);      // current player opened by rotating
+  const exitingByRotationRef = useRef(false);
   useEffect(() => { hasChannelRef.current = !!active; }, [active]);
   useEffect(() => {
+    if (!watching && watchingRef.current) {
+      // Left the player: by rotating back → rotating again may reopen it;
+      // with × / back / pinch → the choice is over.
+      chosenRef.current = exitingByRotationRef.current;
+      exitingByRotationRef.current = false;
+      byRotationRef.current = false;
+    }
+    watchingRef.current = watching;
+  }, [watching]);
+  useEffect(() => {
     if (typeof window === 'undefined') return;
-    const isPhone = window.innerWidth <= 819;
-    if (!isPhone) return;
+    // A deep link to the preview (Search → result) is a choice.
+    if (new URLSearchParams(window.location.search).get('preview') === '1') chosenRef.current = true;
+    // Phone = small SHORT side, whichever way the phone was held at load.
+    if (Math.min(window.screen.width, window.screen.height) > 819) return;
 
-    function enterFullscreen() {
-      // Any rotation → go fullscreen, as long as a channel is selected
-      // and we're not already watching. Direction-agnostic on purpose.
-      if (hasChannelRef.current && !watchingRef.current) setWatching(true);
+    const isLandscape = () =>
+      screen.orientation?.type ? screen.orientation.type.startsWith('landscape') : window.innerWidth > window.innerHeight;
+    let last = isLandscape();
+    function onRotate() {
+      const land = isLandscape();
+      if (land === last) return;            // both events fire for one turn
+      last = land;
+      if (land) {
+        if (!watchingRef.current && hasChannelRef.current && chosenRef.current) {
+          byRotationRef.current = true;
+          setWatching(true);
+        }
+      } else if (watchingRef.current && byRotationRef.current) {
+        exitingByRotationRef.current = true;
+        setWatching(false);
+      }
     }
 
     const screenOrient = screen.orientation as ScreenOrientation | undefined;
-    screenOrient?.addEventListener?.('change', enterFullscreen);
-    window.addEventListener('orientationchange', enterFullscreen);
+    screenOrient?.addEventListener?.('change', onRotate);
+    window.addEventListener('orientationchange', onRotate);
     return () => {
-      screenOrient?.removeEventListener?.('change', enterFullscreen);
-      window.removeEventListener('orientationchange', enterFullscreen);
+      screenOrient?.removeEventListener?.('change', onRotate);
+      window.removeEventListener('orientationchange', onRotate);
     };
   }, []);
 
