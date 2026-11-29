@@ -231,6 +231,43 @@ test('settings: without an encryption key the API says so instead of claiming en
   assert.equal((await res.json()).encrypted, false);
 });
 
+test('settings: per-key merge — an older copy from another device never replaces a newer change', async () => {
+  const kv = freshEnv();
+  const u = await seedUser(kv);
+  const put = async (obj) => (await (await settings()).PUT(await request('/api/settings', { method: 'PUT', cookie: u.cookie, body: JSON.stringify(obj) }))).status;
+  const get = async () => (await (await (await settings()).GET(await request('/api/settings', { cookie: u.cookie }))).json()).settings;
+
+  // Phone sets the new playlist at t=2000.
+  assert.equal(await put({ 'sources.live': 'NEW', __meta: { 'sources.live': 2000 } }), 200);
+  // TV, still holding the old playlist from t=1000, uploads its whole copy plus a newer history change.
+  assert.equal(await put({ 'sources.live': 'OLD', history: 'H2', __meta: { 'sources.live': 1000, history: 3000 } }), 200);
+  let s = await get();
+  assert.equal(s['sources.live'], 'NEW', 'older playlist must not win');
+  assert.equal(s.history, 'H2', 'newer unrelated change is kept');
+  // An app version from before timestamps cannot undo stamped keys either.
+  assert.equal(await put({ 'sources.live': 'LEGACY', other: 'x' }), 200);
+  s = await get();
+  assert.equal(s['sources.live'], 'NEW');
+  assert.equal(s.other, 'x', 'legacy clients may still fill keys without timestamps');
+  // Deleting is a change too (tombstone).
+  assert.equal(await put({ history: null, __meta: { history: 4000 } }), 200);
+  s = await get();
+  assert.equal('history' in s, false);
+  assert.equal(s.__meta.history, 4000);
+});
+
+test('settings: an unreadable stored blob is never overwritten by a write', async () => {
+  const kv = freshEnv();
+  const a = await seedUser(kv);
+  const b = await seedUser(kv);
+  await (await settings()).PUT(await request('/api/settings', { method: 'PUT', cookie: a.cookie, body: '{"x":1}' }));
+  const foreign = kv.map.get(`settings:${a.userId}`);
+  kv.map.set(`settings:${b.userId}`, foreign);
+  const res = await (await settings()).PUT(await request('/api/settings', { method: 'PUT', cookie: b.cookie, body: '{"y":1}' }));
+  assert.equal(res.status, 503);
+  assert.equal(kv.map.get(`settings:${b.userId}`), foreign, 'stored data untouched');
+});
+
 // ─────────────────────────────── rate limiter ───────────────────────────────
 
 test('rate limiter fails closed when KV errors, and uses a valid TTL', async () => {

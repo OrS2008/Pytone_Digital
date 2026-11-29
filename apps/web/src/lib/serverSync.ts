@@ -19,6 +19,7 @@
 'use client';
 
 import { userKey } from './session';
+import { META, planDown } from './settingsMerge';
 
 // Keys (without the ns:<tenant>: prefix that userKey() adds) that ride
 // the sync. Adding a new entry is the only step needed to make a new
@@ -78,17 +79,104 @@ let upPending = false;
 // the server has bytes identical to localStorage, applyToLocalStorage
 // puts those bytes back, and every consumer reads exactly what its
 // own writer would have produced.
-function snapshot(): Record<string, string> {
+function snapshot(): Record<string, unknown> {
   if (typeof window === 'undefined') return {};
-  const out: Record<string, string> = {};
+  const out: Record<string, unknown> = {};
+  const meta = readMeta();
   for (const key of SYNCED_KEYS) {
     try {
       const raw = localStorage.getItem(userKey(key));
-      if (raw == null) continue;
-      out[key] = raw;
+      if (raw != null) out[key] = raw;
+      else if (meta[key]) out[key] = null;          // deleted here → tombstone
     } catch { /* storage locked */ }
   }
+  out[META] = Object.fromEntries(SYNCED_KEYS.filter((k) => meta[k]).map((k) => [k, meta[k]]));
   return out;
+}
+
+// ---- Per-key change timestamps ------------------------------------
+//
+// Every write to a synced key on this device records when it happened
+// (sync.meta, NOT synced itself). The server keeps the same timestamps
+// and both sides keep whichever change is newer — see settingsMerge.
+
+const META_KEY = 'sync.meta';
+let applying = false;            // our own writes from syncDown don't count as changes
+
+function readMeta(): Record<string, number> {
+  try {
+    const v = JSON.parse(localStorage.getItem(userKey(META_KEY)) || 'null');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+function hasMeta(): boolean {
+  try { return localStorage.getItem(userKey(META_KEY)) !== null; } catch { return false; }
+}
+function writeMeta(m: Record<string, number>) {
+  applying = true;
+  try { localStorage.setItem(userKey(META_KEY), JSON.stringify(m)); } catch { /* ignore */ }
+  finally { applying = false; }
+}
+
+/** The un-namespaced synced key a storage key refers to, if any. */
+function syncedKeyOf(storageKey: string): string | null {
+  const prefix = userKey('');
+  if (!storageKey.startsWith(prefix)) return null;
+  const k = storageKey.slice(prefix.length);
+  return SYNCED_KEYS.includes(k) ? k : null;
+}
+
+let installed = false;
+/**
+ * Watches every localStorage write, so all screens that store a synced
+ * setting are timestamped and uploaded — not only the ones that remember
+ * to call scheduleUp(). Also uploads pending changes when the app goes
+ * to the background or closes, and re-syncs when it comes back.
+ */
+export function installSyncWatcher() {
+  if (installed || typeof window === 'undefined') return;
+  installed = true;
+  try {
+    const proto = Object.getPrototypeOf(window.localStorage) as Storage;
+    const origSet = proto.setItem;
+    const origRemove = proto.removeItem;
+    const touched = (storage: Storage, key: string) => {
+      if (applying || storage !== window.localStorage) return;
+      const k = syncedKeyOf(String(key));
+      if (!k) return;
+      const m = readMeta();
+      m[k] = Math.max(Date.now(), (m[k] ?? 0) + 1);
+      writeMeta(m);
+      scheduleUp();
+    };
+    proto.setItem = function (this: Storage, key: string, value: string) {
+      const before = this === window.localStorage ? this.getItem(key) : null;
+      origSet.call(this, key, value);
+      if (before !== String(value)) touched(this, key);
+    };
+    proto.removeItem = function (this: Storage, key: string) {
+      const had = this === window.localStorage && this.getItem(key) !== null;
+      origRemove.call(this, key);
+      if (had) touched(this, key);
+    };
+  } catch { /* storage unavailable — sync stays best-effort */ }
+
+  const flush = () => {
+    if (upTimer || upPending) {
+      if (upTimer) { clearTimeout(upTimer); upTimer = null; }
+      upPending = false;
+      void pushNow(true);
+    }
+  };
+  window.addEventListener('pagehide', flush);
+  let lastDown = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+    else if (Date.now() - lastDown > 60_000) {
+      lastDown = Date.now();
+      void syncDown();
+    }
+  });
 }
 
 // Write a settings blob back into localStorage. Reads strings verbatim
@@ -96,15 +184,25 @@ function snapshot(): Record<string, string> {
 // up legacy server data written before the snapshot-direction fix
 // above. Without this fallback, a user who had synced under the old
 // code would download e.g. an array as `[object Object]`.
-function applyToLocalStorage(blob: Record<string, unknown>) {
-  if (typeof window === 'undefined') return;
-  for (const [key, value] of Object.entries(blob)) {
-    if (!SYNCED_KEYS.includes(key)) continue;
-    try {
-      const encoded = typeof value === 'string' ? value : JSON.stringify(value);
-      localStorage.setItem(userKey(key), encoded);
-    } catch { /* quota / locked */ }
-  }
+function applyToLocalStorage(blob: Record<string, unknown>): number {
+  if (typeof window === 'undefined') return 0;
+  const firstRun = !hasMeta();
+  const local = readMeta();
+  const { apply, localNewer } = planDown(blob, local, SYNCED_KEYS, firstRun);
+  const serverMeta = (blob[META] && typeof blob[META] === 'object') ? blob[META] as Record<string, number> : {};
+  applying = true;
+  try {
+    for (const [key, value] of Object.entries(apply)) {
+      try {
+        if (value === null) localStorage.removeItem(userKey(key));
+        else localStorage.setItem(userKey(key), value);
+      } catch { /* quota / locked */ }
+      if (typeof serverMeta[key] === 'number') local[key] = serverMeta[key];
+    }
+  } finally { applying = false; }
+  writeMeta(local);                      // also marks this device as migrated
+  if (localNewer || firstRun) scheduleUp();
+  return Object.keys(apply).length;
 }
 
 // Gate that resolves when the boot-time syncDown finishes. Anything
@@ -133,12 +231,12 @@ export async function syncDown(): Promise<{ ok: boolean; applied: number }> {
     if (!r.ok) return { ok: false, applied: 0 };
     const body = await r.json() as { settings?: Record<string, unknown> };
     const blob = body.settings || {};
-    applyToLocalStorage(blob);
+    const applied = applyToLocalStorage(blob);
     // Tell usePersisted hooks to re-read from localStorage. The
     // 'storage' event normally only fires cross-tab; we dispatch a
     // synthetic one so this tab's hooks also rehydrate.
     window.dispatchEvent(new Event('ns-settings-synced'));
-    return { ok: true, applied: Object.keys(blob).length };
+    return { ok: true, applied };
   } catch { return { ok: false, applied: 0 }; }
   finally { markInitialDone(); }
 }
@@ -153,7 +251,7 @@ export async function syncUpNow(): Promise<void> {
   await pushNow();
 }
 
-async function pushNow(): Promise<void> {
+async function pushNow(keepalive = false): Promise<void> {
   if (typeof window === 'undefined') return;
   upInFlight = true;
   try {
@@ -163,8 +261,10 @@ async function pushNow(): Promise<void> {
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
       body,
+      // Lets the upload finish while the page is closing (bodies up to 64 KB).
+      keepalive: keepalive && body.length < 60_000,
     });
-  } catch { /* ignore — next change retries */ }
+  } catch { /* ignore — the timestamps keep the local change winning; next change retries */ }
   upInFlight = false;
   if (upPending) {
     upPending = false;

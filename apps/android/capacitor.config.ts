@@ -46,10 +46,15 @@ const config: CapacitorConfig = {
       splashFullScreen: true,
       splashImmersive: true,
     },
+    // overlaysWebView MUST stay true. `false` makes the plugin switch the
+    // window back to "fit system windows" after MainActivity enabled
+    // edge-to-edge, so Android padded the app by the display-cutout inset
+    // and landscape video had a strip down the notch side. Insets are
+    // handled in MainActivity instead (portrait: padded; landscape: none).
     StatusBar: {
       style: 'DARK',
       backgroundColor: '#0B0C12',
-      overlaysWebView: false,
+      overlaysWebView: true,
     },
   },
 };

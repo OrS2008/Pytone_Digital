@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
-import { syncDown } from '@/lib/serverSync';
+import { installSyncWatcher, syncDown } from '@/lib/serverSync';
 
 /*
  * Client-only boot shim mounted by the TV layout.
@@ -75,6 +75,7 @@ export default function TvBoot() {
     // (session cookie present), their M3U / EPG / preferences populate
     // this device's localStorage before any page starts reading from
     // it. Anonymous sessions get a 401 and we silently no-op.
+    installSyncWatcher();
     syncDown().catch(() => { /* offline / 5xx — local data still works */ });
 
     if (!isTv) return;

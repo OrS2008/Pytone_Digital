@@ -7,6 +7,7 @@ import { validateUpstreamUrl } from '../../src/lib/ssrfGuard.ts';
 import { subscribedUntilFor, RENEWAL_GRACE_MS } from '../../src/lib/billingAccess.ts';
 import { parseM3U } from '../../src/lib/m3u.ts';
 import { maskSourceUrl } from '../../src/lib/maskUrl.ts';
+import { mergeIncoming, planDown } from '../../src/lib/settingsMerge.ts';
 
 const refused = (u) => 'reason' in validateUpstreamUrl(u);
 
@@ -81,4 +82,20 @@ test('every English UI string has a Hebrew translation (and vice versa)', async 
   assert.ok(en.size > 400, `expected a full dictionary, got ${en.size}`);
   assert.deepEqual([...en].filter((k) => !he.has(k)), [], 'missing in he');
   assert.deepEqual([...he].filter((k) => !en.has(k)), [], 'missing in en');
+});
+
+test('settings merge: device keeps its newer playlist; takes newer server changes; first run takes the server copy', () => {
+  const keys = ['sources.live', 'history', 'favorites'];
+  const server = { 'sources.live': 'OLD', history: 'H-server', __meta: { 'sources.live': 1000, history: 5000 } };
+  let p = planDown(server, { 'sources.live': 2000, history: 4000 }, keys, false);
+  assert.deepEqual(p.apply, { history: 'H-server' }, 'only the newer server key is applied');
+  assert.equal(p.localNewer, true, 'the newer local playlist must be uploaded');
+  p = planDown(server, {}, keys, true);
+  assert.deepEqual(p.apply, { 'sources.live': 'OLD', history: 'H-server' });
+  p = planDown({ favorites: null, __meta: { favorites: 9 } }, { favorites: 5 }, keys, false);
+  assert.deepEqual(p.apply, { favorites: null }, 'deleted on another device → removed here');
+  const m = mergeIncoming({ a: '1', __meta: { a: 10 } }, { a: '0', b: '2', __meta: { a: 5, b: 7 } });
+  assert.equal(m.a, '1');
+  assert.equal(m.b, '2');
+  assert.deepEqual(m.__meta, { a: 10, b: 7 });
 });

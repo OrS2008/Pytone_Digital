@@ -197,3 +197,48 @@ test('pinch to fill: landscape phone fills the screen with no black bars, rememb
   assert.deepEqual(problems, []);
   await ctx.close();
 });
+
+test('playlist sync: a new M3U link survives reloads, refused uploads and an outdated device', async () => {
+  const { mergeIncoming } = await import('../src/lib/settingsMerge.ts');
+  const ctx = await newContext({ signedIn: true });
+  const OLD = JSON.stringify([{ id: 'live-x', kind: 'm3u', title: 'Test list', sub: 'https://streams.test/list.m3u', stat: '' }]);
+  let server = { 'sources.live': OLD, __meta: { 'sources.live': 1000 } };
+  let refuse = true;                              // e.g. the account's PUTs are refused (402)
+  await ctx.route('**/api/settings', async (r) => {
+    const req = r.request();
+    if (req.method() === 'GET') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ settings: server }) });
+    if (refuse) return r.fulfill({ status: 402, contentType: 'application/json', body: '{"error":"trial_expired"}' });
+    server = mergeIncoming(server, JSON.parse(req.postData() || '{}'));
+    return r.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+  });
+
+  let { page } = await open(ctx, '/tv/account/sources');
+  await page.fill('input[placeholder^="https://your-provider"]', 'https://streams.test/second.m3u');
+  await page.fill('input[placeholder="e.g. My provider"]', 'Second list');
+  await page.click('button:has-text("Add playlist")');
+  await page.waitForTimeout(2000);
+  await page.close();
+
+  const searchText = async () => {
+    const { page: p } = await open(ctx, '/tv/search');
+    const text = await p.evaluate(() => document.body.innerText);
+    await p.close();
+    return text;
+  };
+  let text = await searchText();
+  assert.ok(text.includes('Planet Doc'), 'new playlist kept after reload even though the server still has the old one');
+  assert.ok(!text.includes('News One'), 'old playlist channels must not come back');
+
+  // Uploads work again → the server catches up on the next change / visit.
+  refuse = false;
+  ({ page } = await open(ctx, '/tv/account/sources', { settle: 2500 }));
+  await page.close();
+  assert.match(String(server['sources.live']), /second\.m3u/, 'server now holds the new playlist');
+
+  // A TV that still has the old playlist uploads its copy (older timestamp).
+  server = mergeIncoming(server, { 'sources.live': OLD, __meta: { 'sources.live': 1500 } });
+  assert.match(String(server['sources.live']), /second\.m3u/, 'outdated device cannot overwrite it');
+  text = await searchText();
+  assert.ok(text.includes('Planet Doc') && !text.includes('News One'));
+  await ctx.close();
+});

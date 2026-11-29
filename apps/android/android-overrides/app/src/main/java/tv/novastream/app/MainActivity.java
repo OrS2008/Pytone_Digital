@@ -8,6 +8,8 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
 
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -70,6 +72,23 @@ public class MainActivity extends BridgeActivity {
             insets.setAppearanceLightNavigationBars(false);
         }
 
+        // We own the insets: portrait keeps the browsing screens clear of
+        // the status and navigation bars (padding), landscape gives the
+        // WebView every pixel including the notch side (no padding).
+        View content = findViewById(android.R.id.content);
+        if (content != null) {
+            ViewCompat.setOnApplyWindowInsetsListener(content, (v, wi) -> {
+                if (isLandscape()) {
+                    v.setPadding(0, 0, 0, 0);
+                } else {
+                    Insets bars = wi.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                }
+                return WindowInsetsCompat.CONSUMED;
+            });
+        }
+
         // Player tuning on the WebView Capacitor created for us.
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebSettings s = this.bridge.getWebView().getSettings();
@@ -104,6 +123,19 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private boolean isLandscape() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // Plugins may toggle "fit system windows" during start-up; keep
+        // the window edge-to-edge regardless.
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        applyImmersiveSticky();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -126,6 +158,7 @@ public class MainActivity extends BridgeActivity {
      */
     private void applyImmersiveSticky() {
         View decor = getWindow().getDecorView();
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         WindowInsetsControllerCompat insets =
             WindowCompat.getInsetsController(getWindow(), decor);
         if (insets != null) {
@@ -137,13 +170,14 @@ public class MainActivity extends BridgeActivity {
             // back/home buttons. Portrait keeps the bars — that is where
             // the browsing screens live. A swipe from the edge brings
             // the bars back temporarily (BEHAVIOR_SHOW_TRANSIENT_BARS).
-            boolean landscape = getResources().getConfiguration().orientation
-                == Configuration.ORIENTATION_LANDSCAPE;
-            if (landscape) {
+            if (isLandscape()) {
                 insets.hide(WindowInsetsCompat.Type.systemBars());
             } else {
                 insets.show(WindowInsetsCompat.Type.systemBars());
             }
         }
+        // Re-run the insets listener for the new orientation.
+        View content = findViewById(android.R.id.content);
+        if (content != null) ViewCompat.requestApplyInsets(content);
     }
 }

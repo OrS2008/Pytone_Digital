@@ -19,6 +19,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { readSettingsText, writeSettingsText } from '@/lib/settingsStore';
+import { mergeIncoming, type Blob } from '@/lib/settingsMerge';
 import { requireKV } from '@/lib/cfEnv';
 import { requireActiveAccess } from '@/lib/accessGuard';
 import { readSession, readSessionCookie } from '@/lib/auth/serverSession';
@@ -74,6 +75,24 @@ export async function PUT(req: NextRequest) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return NextResponse.json({ error: 'bad_shape', detail: 'settings must be a JSON object' }, { status: 400 });
   }
-  const { encrypted } = await writeSettingsText(guard.kv, guard.session.userId, text);
+  // Merge per key (newest change wins) instead of replacing the blob,
+  // so an older copy from another device cannot undo a newer change.
+  let storedText: string | null;
+  try {
+    storedText = await readSettingsText(guard.kv, guard.session.userId);
+  } catch {
+    return NextResponse.json({ error: 'storage_unavailable' }, { status: 503 });
+  }
+  if (storedText === null && (await guard.kv.get(settingsKey(guard.session.userId))) !== null) {
+    // Stored blob exists but cannot be decrypted — never overwrite it.
+    return NextResponse.json({ error: 'settings_unreadable' }, { status: 503 });
+  }
+  let stored: Blob | null = null;
+  if (storedText) { try { stored = JSON.parse(storedText) as Blob; } catch { stored = null; } }
+  const merged = JSON.stringify(mergeIncoming(stored, parsed as Blob));
+  if (merged.length > MAX_BLOB_BYTES) {
+    return NextResponse.json({ error: 'too_large', maxBytes: MAX_BLOB_BYTES }, { status: 413 });
+  }
+  const { encrypted } = await writeSettingsText(guard.kv, guard.session.userId, merged);
   return NextResponse.json({ ok: true, encrypted }, { status: 200 });
 }
